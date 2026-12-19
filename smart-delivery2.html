@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Smart Delivery Optimizer</title>
+<meta name="claude:search" content="An interactive delivery route planner on a pink city map. Pick a start point and stops, choose BFS, UCS or A* pathfinding, set traffic and weather, and watch a delivery car drive the route with distance, ETA and cost estimates. Similar to a route optimization or travelling salesman demo.">
+<style>
+  :root{
+    --bg:#FFF0F6; --panel:#fff; --light:#FFE3EE; --mid:#FFC2DB; --hot:#FF4F9A;
+    --dark:#C2185B; --text:#5A1A3A; --soft:#B07A93;
+    box-sizing:border-box;
+    padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){ --bg:#2A1220; --panel:#3A1A2E; --light:#4F2440; --mid:#6B2F55; --text:#FFE3EE; --soft:#D9A3BD; --dark:#FF8FC0; }
+  }
+  :root[data-theme="dark"]{ --bg:#2A1220; --panel:#3A1A2E; --light:#4F2440; --mid:#6B2F55; --text:#FFE3EE; --soft:#D9A3BD; --dark:#FF8FC0; }
+  html{scroll-padding-top:env(safe-area-inset-top,0px)}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text);
+       display:flex;gap:16px;padding:16px;min-height:100vh;align-items:flex-start;justify-content:center;flex-wrap:wrap}
+  .map{background:#fff;border-radius:22px;box-shadow:0 8px 30px rgba(194,24,91,.15);overflow:hidden;flex:1 1 560px;max-width:900px}
+  svg{display:block;width:100%;height:auto;background:#FFF0F6}
+  .panel{background:var(--panel);border-radius:22px;box-shadow:0 8px 30px rgba(194,24,91,.15);padding:20px;width:320px;max-width:100%;flex:0 0 auto}
+  h1{margin:0;font-size:22px;color:var(--dark)}
+  .sub{color:var(--soft);font-size:13px;margin:2px 0 6px}
+  .label{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--soft);margin:16px 0 6px}
+  .row{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{border:0;background:var(--light);color:var(--dark);font:600 13px "Segoe UI",sans-serif;padding:9px 13px;border-radius:999px;cursor:pointer;transition:.15s}
+  .chip:hover{background:var(--mid)}
+  .chip.on{background:var(--hot);color:#fff;box-shadow:0 4px 12px rgba(255,79,154,.4)}
+  .card{background:var(--light);border-radius:16px;padding:14px;margin:18px 0 10px}
+  .route{font-weight:700;font-size:14px;margin-bottom:10px;word-break:break-word}
+  .stats{display:flex;justify-content:space-between}
+  .stats small{display:block;color:var(--soft);font-size:11px}
+  .stats b{font-size:18px;color:var(--dark)}
+  .status{min-height:38px;color:var(--dark);font-size:14px}
+  .big{width:100%;border:0;border-radius:14px;padding:14px;font:700 15px "Segoe UI",sans-serif;cursor:pointer;color:#fff;background:var(--hot);margin-top:8px;transition:.15s;box-shadow:0 6px 16px rgba(255,79,154,.35)}
+  .big:hover{background:#C2185B}
+  .big.alt{background:var(--mid);color:var(--dark);box-shadow:none}
+  .big.alt:hover{background:var(--hot);color:#fff}
+  .ic{width:1.1em;height:1.1em;vertical-align:-.2em;display:inline-block}
+  .pin{cursor:pointer}
+  .busy .pin{cursor:default}
+  @keyframes pulse{0%,100%{opacity:.35}50%{opacity:.9}}
+  .halo{animation:pulse 1.6s infinite}
+</style>
+</head>
+<body>
+
+<div class="map"><svg id="svg" viewBox="0 0 800 640"></svg></div>
+
+<div class="panel">
+  <h1><img class="ic" data-ic="truck" alt=""> Smart Delivery</h1>
+  <div class="sub">Pick a start point, then tap pins to add stops</div>
+  <div class="label">START POINT</div><div class="row" id="startRow"></div>
+  <div class="label">ROUTE FINDER</div><div class="row" id="algoRow"></div>
+  <div class="label">TRAFFIC</div><div class="row" id="trafficRow"></div>
+  <div class="label">WEATHER</div><div class="row" id="weatherRow"></div>
+  <div class="card">
+    <div class="route" id="routeTxt">No stops yet</div>
+    <div class="stats">
+      <div><small>Distance</small><b id="dist">-</b></div>
+      <div><small>ETA</small><b id="eta">-</b></div>
+      <div><small>Cost</small><b id="cost">-</b></div>
+    </div>
+  </div>
+  <div class="status" id="status">Tap a pin to add your first stop.</div>
+  <button class="big" id="startBtn">Start Delivery</button>
+  <button class="big alt" id="resetBtn">Reset</button>
+</div>
+
+<script>
+/* ================= ICONS (inline SVG data URIs) ================= */
+const svgURI = body => "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' + body + '</svg>');
+const IC = {
+  truck: svgURI('<rect x="1" y="6" width="13" height="10" rx="2" fill="#FF4F9A"/><path d="M14 9h5l4 4v3h-9z" fill="#C2185B"/><circle cx="6" cy="18" r="2.5" fill="#5A1A3A"/><circle cx="18" cy="18" r="2.5" fill="#5A1A3A"/>'),
+  home: svgURI('<path d="M3 11 12 3l9 8v10h-6v-6H9v6H3z" fill="#fff"/>'),
+  check: svgURI('<path d="M5 12.5l4.5 4.5L19 7" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>'),
+  rose: svgURI('<circle cx="12" cy="10" r="7" fill="#FF4F9A"/><circle cx="12" cy="10" r="4.5" fill="#FF8FB8"/><circle cx="12" cy="10" r="2" fill="#C2185B"/><path d="M12 17v6" stroke="#3E8A64" stroke-width="2"/><path d="M12 20c3-3 5-2 6-2-1 3-4 3-6 2z" fill="#7ED9A6"/>'),
+  heart: svgURI('<path d="M12 21 3.5 12.5A5.5 5.5 0 0 1 12 6a5.5 5.5 0 0 1 8.5 6.5z" fill="#FF4F9A"/>'),
+  sun: svgURI('<circle cx="12" cy="12" r="5" fill="#FFC83D"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" stroke="#FFC83D" stroke-width="2" stroke-linecap="round"/>'),
+  rain: svgURI('<path d="M7 15a4.5 4.5 0 0 1 .5-9A6 6 0 0 1 19 8a3.5 3.5 0 0 1-.5 7z" fill="#9DB8E8"/><path d="M8 18l-1 3M13 18l-1 3M18 18l-1 3" stroke="#4A78D0" stroke-width="2" stroke-linecap="round"/>'),
+  green: svgURI('<circle cx="12" cy="12" r="8" fill="#4CD07D"/>'),
+  yellow: svgURI('<circle cx="12" cy="12" r="8" fill="#FFC83D"/>'),
+  red: svgURI('<circle cx="12" cy="12" r="8" fill="#F0455A"/>')
+};
+document.querySelectorAll("img[data-ic]").forEach(i => i.src = IC[i.dataset.ic]);
+(function(){ const l = document.createElement("link"); l.rel = "icon"; l.href = IC.truck; document.head.appendChild(l); })();
+
+/* ================= DATA ================= */
+const GRAPH = {
+  A:{B:5,C:8}, B:{A:5,C:3,D:6}, C:{A:8,B:3,D:4,E:7}, D:{B:6,C:4,E:2}, E:{C:7,D:2}
+};
+const LOC = {A:[0,0], B:[3,4], C:[5,2], D:[7,5], E:[9,4]};
+const NAMES = {A:"Pinkville", B:"Location 1", C:"Location 2", D:"Location 3", E:"Location 4"};
+
+/* ================= ALGORITHMS ================= */
+function cmpPath(a, b){ const x=a.join(""), y=b.join(""); return x<y?-1:x>y?1:0; }
+
+function bfs(start, goal){
+  const queue = [[start]], visited = new Set();
+  while (queue.length){
+    const path = queue.shift(), node = path[path.length-1];
+    if (node === goal) return path;
+    if (!visited.has(node)){
+      visited.add(node);
+      for (const nb in GRAPH[node]) if (!visited.has(nb)) queue.push([...path, nb]);
+    }
+  }
+  return null;
+}
+
+function ucs(start, goal){
+  let queue = [[0, [start]]]; const visited = new Set();
+  while (queue.length){
+    queue.sort((a,b) => a[0]-b[0] || cmpPath(a[1], b[1]));
+    const [cost, path] = queue.shift(), node = path[path.length-1];
+    if (node === goal) return [path, cost];
+    if (!visited.has(node)){
+      visited.add(node);
+      for (const nb in GRAPH[node]) if (!visited.has(nb)) queue.push([cost + GRAPH[node][nb], [...path, nb]]);
+    }
+  }
+  return [null, Infinity];
+}
+
+function heuristic(n, g){ const [x1,y1]=LOC[n], [x2,y2]=LOC[g]; return Math.hypot(x2-x1, y2-y1); }
+
+function astar(start, goal){
+  let queue = [[heuristic(start, goal), 0, [start]]]; const visited = new Set();
+  while (queue.length){
+    queue.sort((a,b) => a[0]-b[0] || a[1]-b[1] || cmpPath(a[2], b[2]));
+    const [f, cost, path] = queue.shift(), node = path[path.length-1];
+    if (node === goal) return [path, cost];
+    if (!visited.has(node)){
+      visited.add(node);
+      for (const nb in GRAPH[node]) if (!visited.has(nb)){
+        const nc = cost + GRAPH[node][nb];
+        queue.push([nc + heuristic(nb, goal), nc, [...path, nb]]);
+      }
+    }
+  }
+  return [null, Infinity];
+}
+
+/* ================= MACHINE LEARNING (least squares) ================= */
+function trainModel(){
+  const X = [[2,0,0],[5,0,0],[8,1,0],[10,1,0],[12,2,1],[15,2,0],[20,1,1],[25,2,1],[7,0,1],[18,1,0],[30,2,0],[22,0,0]];
+  const y = [8,15,25,30,45,48,55,75,23,50,85,55];
+  const A = X.map(r => [1, ...r]), n = A[0].length, M = [];
+  for (let i=0;i<n;i++){
+    const row = [];
+    for (let j=0;j<n;j++) row.push(A.reduce((s,r) => s + r[i]*r[j], 0));
+    row.push(A.reduce((s,r,k) => s + r[i]*y[k], 0));
+    M.push(row);
+  }
+  for (let c=0;c<n;c++){
+    let piv = c;
+    for (let r=c;r<n;r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    const p = M[c][c];
+    M[c] = M[c].map(v => v/p);
+    for (let r=0;r<n;r++) if (r!==c){
+      const f = M[r][c];
+      M[r] = M[r].map((v,k) => v - f*M[c][k]);
+    }
+  }
+  return M.map(r => r[n]);
+}
+const MODEL = trainModel();
+function predictTime(d, t, w){
+  return Math.max(0, [1,d,t,w].reduce((s,f,i) => s + MODEL[i]*f, 0));
+}
+
+/* ================= ROUTE PLANNING ================= */
+function findPath(algo, s, g){
+  if (algo === "BFS"){
+    const p = bfs(s, g); if (!p) return [null, Infinity];
+    let d = 0; for (let i=0;i<p.length-1;i++) d += GRAPH[p[i]][p[i+1]];
+    return [p, d];
+  }
+  return algo === "UCS" ? ucs(s, g) : astar(s, g);
+}
+
+function optimize(start, deliveries, algo){
+  let cur = start; const remaining = [...deliveries], route = [start]; let total = 0;
+  while (remaining.length){
+    let best = null, bestD = Infinity;
+    for (const dest of remaining){ const [, d] = ucs(cur, dest); if (d < bestD){ bestD = d; best = dest; } }
+    if (best === null) break;
+    const [path, d] = findPath(algo, cur, best);
+    route.push(...path.slice(1)); total += d;
+    cur = best; remaining.splice(remaining.indexOf(best), 1);
+  }
+  return [route, total];
+}
+
+function plan(start, stops, algo, traffic, weather){
+  if (!stops.length) return {route:[], distance:0, time:0, cost:0};
+  const [route, distance] = optimize(start, stops, algo);
+  return {
+    route, distance,
+    time: Math.round(predictTime(distance, traffic, weather)*10)/10,
+    cost: Math.round(distance*0.5*100)/100
+  };
+}
+
+/* ================= GUI ================= */
+const W = 800, H = 640, NS = "http://www.w3.org/2000/svg";
+let start = "A", algo = "UCS", traffic = 1, weather = 0;
+let stops = [], route = [], delivered = new Set(), animating = false, raf = null;
+const svg = document.getElementById("svg");
+const $ = id => document.getElementById(id);
+
+function P(n){ const [x,y] = LOC[n]; return [80 + x*(W-160)/9, H - 90 - y*(H-190)/5]; }
+function el(name, attrs, parent){
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const gBg = el("g",{},svg), gRoute = el("g",{},svg), gTrail = el("g",{},svg), gPins = el("g",{},svg), gCar = el("g",{},svg);
+
+(function drawMap(){
+  let seed = 7;
+  const rnd = () => (seed = (seed*9301 + 49297) % 233280) / 233280;
+  const colors = ["#FFE3EE","#FFD6E7","#F9E1F0","#E4F6EA"];
+  for (let i=0;i<28;i++)
+    el("rect",{x:10+rnd()*(W-100), y:10+rnd()*(H-80), width:40+rnd()*60, height:30+rnd()*50, rx:10, fill:colors[Math.floor(rnd()*4)]}, gBg);
+
+  const pts = Object.keys(GRAPH).map(P);
+  const minNX = Math.min(...pts.map(p=>p[0])), maxNX = Math.max(...pts.map(p=>p[0]));
+  const minNY = Math.min(...pts.map(p=>p[1])), maxNY = Math.max(...pts.map(p=>p[1]));
+
+  /* Rose Park (upper left) */
+  const pW = Math.max(110, minNX-95), pH = 200, pX = Math.max(14, minNX-pW-26), pY = Math.max(14, minNY-55);
+  el("rect",{x:pX,y:pY,width:pW,height:pH,rx:22,fill:"#E4F6EA",stroke:"#7ED9A6","stroke-width":2.5}, gBg);
+  [[.2,.18],[.58,.22],[.82,.16],[.26,.52],[.62,.5],[.82,.48],[.36,.8],[.7,.78]].forEach(([fx,fy]) => {
+    const tx = pX+pW*fx, ty = pY+pH*fy;
+    el("circle",{cx:tx,cy:ty,r:11,fill:"#7ED9A6"}, gBg);
+    el("circle",{cx:tx-4,cy:ty-3,r:7,fill:"#A8E8C3"}, gBg);
+    el("rect",{x:tx-2,y:ty+7,width:4,height:9,rx:1,fill:"#9C6B7E"}, gBg);
+  });
+  el("ellipse",{cx:pX+pW*.5,cy:pY+pH*.62,rx:pW*.22,ry:13,fill:"#FFD6E7"}, gBg);
+  const pl = el("text",{x:pX+pW/2,y:pY+pH-12,"text-anchor":"middle","font-size":13,"font-weight":800,fill:"#3E8A64"}, gBg);
+  pl.textContent = "Rose Park";
+  el("image",{href:IC.rose,x:pX+pW/2-11,y:pY+pH-48,width:22,height:22}, gBg);
+
+  /* Blush Lake (lower right) */
+  const lW = Math.max(110, W-maxNX-95), lH = 200, lX = Math.min(W-lW-14, maxNX+26), lY = Math.min(H-lH-14, maxNY-lH+55);
+  el("ellipse",{cx:lX+lW/2,cy:lY+lH/2,rx:lW/2,ry:lH/2,fill:"#FFD6E7",stroke:"#FF8FB8","stroke-width":2.5}, gBg);
+  el("ellipse",{cx:lX+lW/2-16,cy:lY+lH/2-22,rx:lW*.28,ry:lH*.22,fill:"#FFE3EE"}, gBg);
+  [[-26,18],[22,-10],[6,40]].forEach(([dx,dy]) => {
+    const rx = lX+lW/2+dx, ry = lY+lH/2+dy;
+    el("path",{d:`M ${rx-14} ${ry} q 14 -7 28 0`,fill:"none",stroke:"#FF8FB8","stroke-width":2.5,"stroke-linecap":"round"}, gBg);
+  });
+  const bx = lX+lW/2+14, by = lY+lH/2-30;
+  el("polygon",{points:`${bx-10},${by} ${bx+10},${by} ${bx+6},${by+7} ${bx-6},${by+7}`,fill:"#FF4F9A"}, gBg);
+  el("polygon",{points:`${bx},${by-2} ${bx},${by-22} ${bx+10},${by-4}`,fill:"#fff",stroke:"#FF4F9A","stroke-width":1.5}, gBg);
+  const ll = el("text",{x:lX+lW/2,y:lY+lH-12,"text-anchor":"middle","font-size":13,"font-weight":800,fill:"#C2185B"}, gBg);
+  ll.textContent = "Blush Lake";
+  el("image",{href:IC.heart,x:lX+lW/2-11,y:lY+lH-48,width:22,height:22}, gBg);
+
+  /* roads + distance labels */
+  const done = new Set();
+  for (const a in GRAPH) for (const b in GRAPH[a]){
+    if (done.has(b+a)) continue; done.add(a+b);
+    const [x1,y1] = P(a), [x2,y2] = P(b);
+    el("line",{x1,y1,x2,y2,stroke:"#F2B6CF","stroke-width":20,"stroke-linecap":"round"}, gBg);
+    el("line",{x1,y1,x2,y2,stroke:"#fff","stroke-width":14,"stroke-linecap":"round"}, gBg);
+  }
+  done.clear();
+  for (const a in GRAPH) for (const b in GRAPH[a]){
+    if (done.has(b+a)) continue; done.add(a+b);
+    const [x1,y1] = P(a), [x2,y2] = P(b), mx = (x1+x2)/2, my = (y1+y2)/2;
+    el("rect",{x:mx-26,y:my-12,width:52,height:24,rx:12,fill:"#fff",stroke:"#FFC2DB"}, gBg);
+    const t = el("text",{x:mx,y:my+4,"text-anchor":"middle","font-size":12,"font-weight":700,fill:"#C2185B"}, gBg);
+    t.textContent = GRAPH[a][b] + " km";
+  }
+})();
+
+function stopOrder(){
+  const seen = [];
+  route.forEach(n => { if (stops.includes(n) && !seen.includes(n)) seen.push(n); });
+  return seen;
+}
+
+function drawRoute(){
+  gRoute.innerHTML = "";
+  if (route.length > 1)
+    el("polyline",{points:route.map(n => P(n).join(",")).join(" "),fill:"none",stroke:"#FF9CC8","stroke-width":8,
+      "stroke-dasharray":"10 10","stroke-linecap":"round","stroke-linejoin":"round"}, gRoute);
+}
+
+function drawPins(){
+  gPins.innerHTML = "";
+  const order = stopOrder();
+  for (const n in GRAPH){
+    const [x,y] = P(n);
+    const g = el("g",{class:"pin"}, gPins);
+    g.addEventListener("click", () => toggleStop(n));
+    let fill = "#fff", stroke = "#FF4F9A", tc = "#C2185B", sym = n;
+    if (n === start){ fill="#C2185B"; stroke="#fff"; tc="#fff"; sym="home"; }
+    else if (delivered.has(n)){ fill="#7ED9A6"; stroke="#fff"; tc="#fff"; sym="check"; }
+    else if (stops.includes(n)){ fill="#FF4F9A"; stroke="#fff"; tc="#fff"; }
+    if (stops.includes(n) && !delivered.has(n)) el("circle",{cx:x,cy:y,r:34,fill:"#FF4F9A",class:"halo"}, g);
+    el("circle",{cx:x+3,cy:y+7,r:22,fill:"#E7B5CB"}, g);
+    el("circle",{cx:x,cy:y,r:22,fill,stroke,"stroke-width":3.5}, g);
+    if (sym === "home" || sym === "check") el("image",{href:IC[sym],x:x-12,y:y-12,width:24,height:24}, g);
+    else el("text",{x,y:y+6,"text-anchor":"middle","font-size":18,"font-weight":700,fill:tc}, g).textContent = sym;
+    el("text",{x,y:y+42,"text-anchor":"middle","font-size":13,"font-weight":700,fill:"#5A1A3A"}, g).textContent = NAMES[n];
+    const idx = order.indexOf(n);
+    if (idx >= 0 && !delivered.has(n)){
+      el("circle",{cx:x+22,cy:y-22,r:11,fill:"#fff",stroke:"#FF4F9A","stroke-width":2}, g);
+      el("text",{x:x+22,y:y-17,"text-anchor":"middle","font-size":13,"font-weight":700,fill:"#C2185B"}, g).textContent = idx+1;
+    }
+  }
+}
+
+function setCar(x, y, angle){
+  gCar.innerHTML = "";
+  const g = el("g",{transform:`translate(${x} ${y}) rotate(${angle*180/Math.PI})`}, gCar);
+  el("rect",{x:-19,y:-11,width:38,height:22,rx:7,fill:"#FF4F9A",stroke:"#fff","stroke-width":3}, g);
+  el("rect",{x:-7,y:-8,width:14,height:16,rx:3,fill:"#C2185B"}, g);
+  el("rect",{x:8,y:-7,width:7,height:14,rx:2,fill:"#FFE3EE"}, g);
+  el("circle",{cx:17,cy:-7,r:2.5,fill:"#fff"}, g);
+  el("circle",{cx:17,cy:7,r:2.5,fill:"#fff"}, g);
+}
+
+function refresh(){
+  gTrail.innerHTML = ""; gCar.innerHTML = "";
+  const d = plan(start, stops, algo, traffic, weather);
+  route = d.route;
+  if (stops.length){
+    $("routeTxt").textContent = "Route: " + route.join(" → ");
+    $("dist").textContent = d.distance + " km";
+    $("eta").textContent = Math.round(d.time) + " min";
+    $("cost").textContent = "$" + d.cost.toFixed(2);
+    $("status").textContent = stops.length + " stop(s) selected. Press Start!";
+  } else {
+    $("routeTxt").textContent = "No stops yet";
+    $("dist").textContent = $("eta").textContent = $("cost").textContent = "-";
+    $("status").textContent = "Tap a pin to add your first stop.";
+  }
+  drawRoute(); drawPins();
+}
+
+function toggleStop(n){
+  if (animating || n === start) return;
+  const i = stops.indexOf(n);
+  if (i >= 0) stops.splice(i,1); else stops.push(n);
+  delivered.clear(); refresh();
+}
+
+function makeChips(rowId, items, getter, setter){
+  const row = $(rowId);
+  items.forEach(([text, value, ic]) => {
+    const b = document.createElement("button");
+    b.className = "chip"; b._v = value;
+    if (ic){ const im = document.createElement("img"); im.className = "ic"; im.alt = ""; im.src = IC[ic]; b.append(im, " "); }
+    b.append(text);
+    b.onclick = () => { if (animating) return; setter(value); paint(); refresh(); };
+    row.appendChild(b);
+  });
+  const paint = () => [...row.children].forEach(c => c.classList.toggle("on", c._v === getter()));
+  paint();
+}
+makeChips("startRow", Object.keys(NAMES).map(n => [n + " · " + NAMES[n], n]), () => start,
+  v => { start = v; stops = stops.filter(s => s !== v); delivered.clear(); });
+makeChips("algoRow", [["BFS","BFS"],["UCS","UCS"],["A*","A*"]], () => algo, v => algo = v);
+makeChips("trafficRow", [["Low",0,"green"],["Medium",1,"yellow"],["High",2,"red"]], () => traffic, v => traffic = v);
+makeChips("weatherRow", [["Clear",0,"sun"],["Rainy",1,"rain"]], () => weather, v => weather = v);
+
+function startDelivery(){
+  if (animating) return;
+  if (!stops.length){ $("status").textContent = "Add at least one stop first"; return; }
+  delivered.clear(); drawPins();
+  animating = true; document.body.classList.add("busy");
+  $("status").textContent = "Car is on the way...";
+  const pts = route.map(P);
+  let seg = 0, d = 0, pause = 0, last = null;
+  const SPEED = 170;
+
+  function frame(ts){
+    if (last === null) last = ts;
+    const dt = Math.min(50, ts - last); last = ts;
+    if (pause > 0){ pause -= dt; raf = requestAnimationFrame(frame); return; }
+    if (seg >= pts.length - 1){
+      animating = false; document.body.classList.remove("busy");
+      $("status").textContent = "All deliveries complete!";
+      return;
+    }
+    const [x1,y1] = pts[seg], [x2,y2] = pts[seg+1];
+    const len = Math.hypot(x2-x1, y2-y1);
+    d += SPEED*dt/1000;
+    const t = Math.min(1, d/len);
+    const x = x1+(x2-x1)*t, y = y1+(y2-y1)*t;
+    gTrail.innerHTML = "";
+    el("polyline",{points:pts.slice(0,seg+1).map(p=>p.join(",")).concat(x+","+y).join(" "),fill:"none",
+      stroke:"#FF4F9A","stroke-width":9,"stroke-linecap":"round","stroke-linejoin":"round"}, gTrail);
+    setCar(x, y, Math.atan2(y2-y1, x2-x1));
+    if (t >= 1){
+      seg++; d = 0;
+      const node = route[seg];
+      if (stops.includes(node) && !delivered.has(node)){
+        delivered.add(node); drawPins();
+        $("status").textContent = "Delivered to " + NAMES[node] + " (" + node + ")";
+        pause = 800;
+      }
+    }
+    raf = requestAnimationFrame(frame);
+  }
+  raf = requestAnimationFrame(frame);
+}
+
+function resetAll(){
+  if (raf) cancelAnimationFrame(raf);
+  animating = false; document.body.classList.remove("busy");
+  stops = []; delivered.clear(); refresh();
+}
+
+$("startBtn").onclick = startDelivery;
+$("resetBtn").onclick = resetAll;
+refresh();
+</script>
+</body>
+</html>
